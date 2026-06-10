@@ -46,6 +46,27 @@ Run the script:
 import numpy as np
 import argparse
 import cv2 as cv
+import time
+
+
+class TokenProfiler:
+    def __init__(self):
+        self.decode_ts = []
+
+    def decode_start(self):
+        self.decode_start_t = time.time()
+
+    def decode_end(self):
+        self.decode_ts.append(time.time() - self.decode_start_t)
+
+    def report(self, generated_len):
+        print("--- Profile ---")
+        if generated_len > 0:
+            decode_t = sum(self.decode_ts)
+            decode_tok_per_sec = generated_len / decode_t if decode_t > 0 else 0
+            print(f"Decode:   {generated_len:>3} tokens in {decode_t:6.4f} s ({decode_tok_per_sec:8.2f} tok/s)")
+        print("---------------")
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Use this script to run Qwen2.5 inference in OpenCV',
@@ -65,6 +86,7 @@ def build_chatml_prompt(user_prompt):
 def qwen_inference(net, prompt, max_new_tokens, tokenizer, use_kv_cache=True):
 
     print("Inferencing Qwen2.5 model...")
+    profiler = TokenProfiler()
 
     tokens = list(tokenizer.encode(prompt))
     input_ids = np.array(tokens, dtype=np.int64).reshape(1, -1)
@@ -96,7 +118,11 @@ def qwen_inference(net, prompt, max_new_tokens, tokenizer, use_kv_cache=True):
             net.setInput(np.array([[new_id]], dtype=np.int64), 'input_ids')
             net.setInput(np.ones((1, cur_len), dtype=np.int64), 'attention_mask')
             net.setInput(np.array([[cur_len - 1]], dtype=np.int64), 'position_ids')
+
+            profiler.decode_start()
             logits = net.forward()
+            profiler.decode_end()
+
             new_id = int(np.argmax(logits[:, -1, :].reshape(-1)))
             generated.append(new_id)
     else:
@@ -106,12 +132,18 @@ def qwen_inference(net, prompt, max_new_tokens, tokenizer, use_kv_cache=True):
             net.setInput(input_ids, 'input_ids')
             net.setInput(np.ones((1, seq_len), dtype=np.int64), 'attention_mask')
             net.setInput(np.arange(seq_len, dtype=np.int64).reshape(1, -1), 'position_ids')
+
+            profiler.decode_start()
             logits = net.forward()
+            profiler.decode_end()
+
             new_id = int(np.argmax(logits[:, -1, :].reshape(-1)))
             if new_id in stop_ids:
                 break
             generated.append(new_id)
             input_ids = np.concatenate([input_ids, [[new_id]]], axis=1)
+
+    profiler.report(len(generated))
 
     return np.array([tokens + generated], dtype=np.int64)
 
